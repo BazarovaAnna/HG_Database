@@ -82,7 +82,7 @@
 
 | Лист | Откуда | Что сохраняется при пересборке | Ключ сохранения |
 |---|---|---|---|
-| `Feats` | `feats`, `class_features`, `special_abilities` | `gm_notes` | персонаж + тип + название |
+| `Feats` | `feats`, `class_features`, `special_abilities` и `LevelUp Log` | `gm_notes`, ручное значение `level` | персонаж + тип + название + источник |
 | `Skills` | `skills` | `misc_mod` (если не 0) | персонаж + навык |
 | `Spells` | `cant`, `spell1` … `spell9` и `*_num` | `gm_notes` | персонаж + уровень заклинания + название |
 

@@ -33,42 +33,41 @@ function parseFeats() {
     specialAbilities:  CONFIG.specialAbilities,
   });
 
-  // --- Save existing GM notes before clearing ---
-  var gmNotes = {};
+  var history = readFeatLevelHistory(ss);
+  var saved = new Map();
   var featSheet = ss.getSheetByName(CONFIG.featsSheet);
   if (featSheet && featSheet.getLastRow() > 1) {
     var existingData = featSheet.getDataRange().getValues();
     var existingHeaders = existingData[0];
-    var charCol = -1, nameCol = -1, typeCol = -1, notesCol = -1;
-    for (var c = 0; c < existingHeaders.length; c++) {
-      var h = String(existingHeaders[c]).trim().toLowerCase();
-      if (h === 'character') charCol = c;
-      if (h === 'name') nameCol = c;
-      if (h === 'type') typeCol = c;
-      if (h === 'gm_notes') notesCol = c;
-    }
-    if (charCol !== -1 && nameCol !== -1 && typeCol !== -1 && notesCol !== -1) {
-      for (var r = 1; r < existingData.length; r++) {
-        var val = existingData[r][notesCol];
-        if (val !== '' && val !== undefined && val !== null) {
-          var key = String(existingData[r][charCol]).trim().toLowerCase() + '|' +
-                    String(existingData[r][typeCol]).trim().toLowerCase() + '|' +
-                    String(existingData[r][nameCol]).trim().toLowerCase();
-          gmNotes[key] = val;
-        }
+    var existing = findColumns(existingHeaders, {
+      character: 'character', type: 'type', name: 'name', source: 'source',
+      level: 'level', note: 'gm_notes',
+    });
+    var generatedCol = existingHeaders.indexOf('generated_level');
+    var overrideCol = existingHeaders.indexOf('level_override');
+    for (var r = 1; r < existingData.length; r++) {
+      var previous = existingData[r];
+      var generated = previous[generatedCol];
+      var override = previous[overrideCol] || '';
+      if (generated !== undefined && generated !== '' &&
+          previous[existing.level] !== (override || generated)) {
+        override = previous[existing.level];
       }
+      var key = featEntryKey(previous[existing.character], previous[existing.type],
+                            previous[existing.name], previous[existing.source]);
+      saved.set(key, { note: previous[existing.note], override: override });
     }
   }
 
   var rows = [];
   rows.push([
     'character', 'level', 'classes',
-    'type', 'name', 'source', 'gm_notes'
+    'type', 'name', 'source', 'gm_notes', 'generated_level', 'level_override'
   ]);
 
   for (var i = CONFIG.dataStartRow - 1; i < data.length; i++) {
     var charName = data[i][col.char];
-    var level = data[i][col.level];
+    var level = history.startLevels.get(charName) || data[i][col.level];
     if (!charName || charName === '') continue;
 
     var classes = [data[i][col.class1], data[i][col.class2], data[i][col.class3]]
@@ -78,19 +77,19 @@ function parseFeats() {
     // --- Parse feats ---
     var featsRaw = String(data[i][col.feats] || '');
     if (featsRaw.trim() !== '') {
-      parseEntries(rows, gmNotes, charName, level, classes, featsRaw, 'feat');
+      parseEntries(rows, saved, history, charName, level, classes, featsRaw, 'feat');
     }
 
     // --- Parse class features ---
     var cfRaw = String(data[i][col.classFeatures] || '');
     if (cfRaw.trim() !== '') {
-      parseEntries(rows, gmNotes, charName, level, classes, cfRaw, 'class feature');
+      parseEntries(rows, saved, history, charName, level, classes, cfRaw, 'class feature');
     }
 
     // --- Parse special abilities ---
     var saRaw = String(data[i][col.specialAbilities] || '');
     if (saRaw.trim() !== '') {
-      parseEntries(rows, gmNotes, charName, level, classes, saRaw, 'special ability');
+      parseEntries(rows, saved, history, charName, level, classes, saRaw, 'special ability');
     }
   }
 
@@ -98,24 +97,71 @@ function parseFeats() {
 }
 
 
-function parseEntries(rows, gmNotes, charName, level, classes, rawStr, type) {
-  var entries = rawStr.split(',');
-  for (var j = 0; j < entries.length; j++) {
-    var raw = entries[j].trim();
-    if (raw === '') continue;
+function featItems(rawStr) {
+  return String(rawStr || '').split(',').map(function(entry) {
+    var text = entry.trim();
+    var tag = text.match(/\[([^\]]+)\]/);
+    return {
+      name: text.replace(/\s*\[[^\]]+\]/, '').trim(),
+      source: tag ? tag[1].toLowerCase().trim() : '',
+    };
+  }).filter(function(item) { return item.name !== ''; });
+}
 
-    var source = '';
-    var tagMatch = raw.match(/\[([^\]]+)\]/);
-    if (tagMatch) {
-      source = tagMatch[1].toLowerCase().trim();
-      raw = raw.replace(/\s*\[[^\]]+\]/, '').trim();
+function featEntryKey(character, type, name, source) {
+  return JSON.stringify([character, type, name, source].map(function(value) {
+    return String(value).trim().toLowerCase();
+  }));
+}
+
+function readFeatLevelHistory(ss) {
+  var history = { startLevels: new Map(), acquiredLevels: new Map() };
+  var sheet = ss.getSheetByName('LevelUp Log');
+  if (!sheet) return history;
+  var fieldTypes = new Map([
+    ['feats', 'feat'], ['classFeatures', 'class feature'], ['specialAbil', 'special ability'],
+  ]);
+  var rows = sheet.getDataRange().getValues().slice(1);
+  rows.sort(function(a, b) { return a[LOG.newLevel - 1] - b[LOG.newLevel - 1]; });
+  rows.forEach(function(row) {
+    var character = row[LOG.character - 1];
+    var field = row[LOG.field - 1];
+    var previous = row[LOG.oldValue - 1];
+    var level = Number(row[LOG.newLevel - 1]);
+    if (!character || !Number.isInteger(level) || level < 1) return;
+
+    if (field === 'input_lvl' && !history.startLevels.has(character)) {
+      history.startLevels.set(character, Number(previous) || Math.max(1, level - 1));
     }
+    var type = fieldTypes.get(field);
+    if (!type) return;
+    var keys = function(value) {
+      return featItems(value).map(function(item) {
+        return featEntryKey(character, type, item.name, item.source);
+      });
+    };
+    var before = new Set(keys(previous));
+    var after = new Set(keys(row[LOG.newValue - 1]));
+    before.forEach(function(key) {
+      if (!after.has(key)) history.acquiredLevels.delete(key);
+    });
+    after.forEach(function(key) {
+      if (!before.has(key)) history.acquiredLevels.set(key, level);
+    });
+  });
+  return history;
+}
 
-    var noteKey = String(charName).trim().toLowerCase() + '|' +
-                  type + '|' + raw.toLowerCase();
-    var note = (noteKey in gmNotes) ? gmNotes[noteKey] : '';
-
-    rows.push([charName, level, classes, type, raw, source, note]);
+function parseEntries(rows, saved, history, charName, startLevel, classes, rawStr, type) {
+  var initialLevel = Number(startLevel) === 1 ? 1 : '≤' + startLevel;
+  var items = featItems(rawStr);
+  for (var j = 0; j < items.length; j++) {
+    var item = items[j];
+    var key = featEntryKey(charName, type, item.name, item.source);
+    var previous = saved.get(key) || { note: '', override: '' };
+    var generated = history.acquiredLevels.get(key) || initialLevel;
+    rows.push([charName, previous.override || generated, classes, type, item.name,
+               item.source, previous.note, generated, previous.override]);
   }
 }
 
@@ -154,15 +200,13 @@ function writeFeatSheet(ss, sheetName, rows, tabColor) {
   headerRange.setFontColor('#FFFFFF');
   headerRange.setHorizontalAlignment('center');
 
-  // Highlight gm_notes column as editable
-  if (rows.length > 1) {
-    sheet.getRange(2, 7, rows.length - 1, 1).setBackground('#FFF9E6');
-  }
-
-  // Alternate row colors (skip gm_notes)
+  // Alternate row colors, then highlight editable columns.
   for (var r = 2; r <= rows.length; r++) {
     var bg = (r % 2 === 0) ? '#F3E5F5' : '#FFFFFF';
     sheet.getRange(r, 1, 1, 6).setBackground(bg);
+  }
+  if (rows.length > 1) {
+    sheet.getRangeList(['B2:B' + rows.length, 'G2:G' + rows.length]).setBackground('#FFF9E6');
   }
 
   // Column widths
@@ -172,6 +216,8 @@ function writeFeatSheet(ss, sheetName, rows, tabColor) {
     sheet.setColumnWidth(c, width + 30);
   }
   sheet.setColumnWidth(7, 250);
+  headerRange.getCell(1, 2).setNote('Enter the acquisition level, for example 3 or ≤8. Clear the cell and refresh Feats to restore the automatic value.');
+  sheet.hideColumns(8, 2);
 
   if (rows.length > 1) {
     sheet.getRange(1, 1, rows.length, rows[0].length).createFilter();

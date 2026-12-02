@@ -53,6 +53,10 @@ function processLevelUps() {
 
   var undoReport = phaseUndo(ss, lvlSheet, regSheet, logSheet, cols);
   var applyReport = phaseApply(ss, lvlSheet, regSheet, logSheet, cols, spellCatalog);
+  if (undoReport.reverted || applyReport.processed) {
+    SpreadsheetApp.flush();
+    parseFeats();
+  }
 
   // --- Summary ---
   var msg = 'Level-Up Processing Complete!\n\n';
